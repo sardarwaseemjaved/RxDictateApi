@@ -11,6 +11,7 @@ import type {
   AnnouncementReachQuery,
   AnnouncementSlotsQuery,
   AudienceCountBody,
+  AudiencePeopleBody,
   CreateAnnouncementBody,
   CreateAnnouncementImageBody,
   ListAnnouncementRegistrationsQuery,
@@ -76,6 +77,11 @@ export const createImageUpload = catchAsync(async (req, res) => {
 export const audienceCount = catchAsync(async (req, res) => {
   const byRuleOnly = !can(req.ctx!.role, 'announcement.read');
   sendData(res, await announcementService.audienceCount(parsedBody<AudienceCountBody>(req).audience, byRuleOnly));
+});
+
+export const audiencePeople = catchAsync(async (req, res) => {
+  const { people, meta } = await announcementService.audiencePeople(auditScope(req), parsedBody<AudiencePeopleBody>(req));
+  sendData(res, people, meta);
 });
 
 export const getStats = catchAsync(async (req, res) => {

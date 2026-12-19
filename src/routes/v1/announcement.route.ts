@@ -21,8 +21,8 @@ const router = express.Router();
  *   it sends for review, which it sends at /company/announcements.
  *
  * A patient never reaches any of it. The member routes come first, so /slots
- * is never read as an id; so do /images, /audience-count, /people, /products
- * and /reach.
+ * is never read as an id; so do /images, /audience-count, /audience-people,
+ * /people, /products and /reach.
  */
 const platform = [requireAuth, resolveOrganisation(PLATFORM_ONLY)];
 const platformOrCompany = [requireAuth, resolveOrganisation(['platform', 'company'])];
@@ -78,6 +78,16 @@ router.post(
   requireCanAny(['announcement.read', 'announcement.submit']),
   validate(announcementValidation.audienceCount),
   announcementController.audienceCount,
+);
+
+// Names, not a number: RxDictate's console only, and audited.
+router.post(
+  '/audience-people',
+  ...platform,
+  requireCan('announcement.read'),
+  requireCan('announcement.people.read'),
+  validate(announcementValidation.audiencePeople),
+  announcementController.audiencePeople,
 );
 
 router.get(

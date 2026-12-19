@@ -387,6 +387,16 @@ export const audienceCountViewSchema = z.object({
 });
 export type AudienceCountView = z.infer<typeof audienceCountViewSchema>;
 
+/**
+ * `POST /announcements/audience-people`: who an audience reaches now, by
+ * name, a page at a time. Answers a list of announcementPersonViewSchema,
+ * sorted by name, with the usual page meta. The same rule as audience-count,
+ * so the list and the count agree. Needs `announcement.people.read`, and is
+ * audited. A POST because an audience is too big for a query string.
+ */
+export const audiencePeopleBodySchema = paginationQuerySchema.extend({ audience: announcementAudienceSchema });
+export type AudiencePeopleBody = z.infer<typeof audiencePeopleBodySchema>;
+
 /* ------------------------------------------------------------------ *
  * Console views
  * ------------------------------------------------------------------ */

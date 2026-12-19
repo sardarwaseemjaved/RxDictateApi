@@ -527,6 +527,36 @@ describe('Audience', () => {
     expect(await count({ roles: ['pa'] })).toBe(1);
     expect(await count({ provinces: ['sindh'] })).toBe(1);
   });
+
+  test('the people in an audience are named for the platform admin only, a page at a time, and audited', async () => {
+    const { platformAdmin, contentManager, doctor } = await theCast(21);
+    const pa = await aPa(doctor, '+923018821010');
+    const { doctor: karachi } = await aClinic('+923018821020');
+    await placeClinic(doctor, 'Lahore', 'punjab');
+    await placeClinic(karachi, 'Karachi', 'sindh');
+
+    const people = (actor: SignedIn, fields: object, page: object = {}) =>
+      request(app)
+        .post('/api/v1/announcements/audience-people')
+        .set(headersFor(actor))
+        .send({ audience: fields, ...page });
+    const idsOf = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
+
+    await people(contentManager, {}).expect(403);
+
+    const everyone = await people(platformAdmin, {}).expect(200);
+    expect(idsOf(everyone.body.data)).toEqual([doctor.userId, pa.userId, karachi.userId].map(String).sort());
+    expect(everyone.body.meta).toMatchObject({ total: 3, page: 1 });
+
+    const lahoreDoctors = await people(platformAdmin, { roles: ['doctor'], cities: ['Lahore'] }).expect(200);
+    expect(idsOf(lahoreDoctors.body.data)).toEqual([String(doctor.userId)]);
+
+    const second = await people(platformAdmin, {}, { page: 2, limit: 1 }).expect(200);
+    expect(second.body.data).toHaveLength(1);
+    expect(second.body.meta).toMatchObject({ total: 3, page: 2, limit: 1, totalPages: 3 });
+
+    expect(await AuditLog.countDocuments({ action: 'announcement.people.read' })).toBe(3);
+  });
 });
 
 /* ------------------------------------------------------------------ *

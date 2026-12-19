@@ -1637,6 +1637,22 @@ paths:
         '200': { description: audienceCountViewSchema }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /announcements/audience-people:
+    post:
+      tags: [Announcements]
+      summary: Who an audience reaches now, by name (platformAdmin)
+      description: |
+        Needs announcement.read and announcement.people.read; audited. Body audiencePeopleBodySchema:
+        { audience, page, limit }. The same people audience-count counts, one
+        announcementPersonViewSchema each, sorted by name, with page meta. Someone deleted altogether
+        is left out.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/PracticeId' }]
+      responses:
+        '200': { description: 'A list of announcementPersonViewSchema' }
+        '400': { description: VALIDATION_ERROR }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /announcements/slots:
     get:
       tags: [Announcements]

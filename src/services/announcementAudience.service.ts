@@ -130,12 +130,12 @@ export const membersOf = async (userId: Types.ObjectId | string): Promise<Audien
   );
 
 /**
- * How many people an audience reaches now: active members of clinics, in a
- * clinic role, who match. A person in two clinics counts once. Reads every
- * clinic membership the role and organisation filters leave, which is fine at
- * this scale; a larger one would push the filters into the query.
+ * Who an audience reaches now: active members of clinics, in a clinic role,
+ * who match. A person in two clinics is there once. Reads every clinic
+ * membership the role and organisation filters leave, which is fine at this
+ * scale; a larger one would push the filters into the query.
  */
-export const countAudience = async (audience: AnnouncementAudience | IAnnouncementAudience): Promise<number> => {
+export const audienceUserIds = async (audience: AnnouncementAudience | IAnnouncementAudience): Promise<string[]> => {
   const roles = audience.roles.length > 0 ? audience.roles : audienceRoleSchema.options;
   const memberships = await Membership.find({
     status: 'active',
@@ -150,7 +150,11 @@ export const countAudience = async (audience: AnnouncementAudience | IAnnounceme
       reached.add(member.userId);
     }
   });
-  return reached.size;
+  return [...reached];
 };
 
-export default { matchesAudience, memberFor, membersOf, countAudience };
+/** How many people an audience reaches now, as audienceUserIds finds them. */
+export const countAudience = async (audience: AnnouncementAudience | IAnnouncementAudience): Promise<number> =>
+  (await audienceUserIds(audience)).length;
+
+export default { matchesAudience, memberFor, membersOf, audienceUserIds, countAudience };

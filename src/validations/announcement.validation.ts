@@ -5,6 +5,7 @@ import {
   announcementReachQuerySchema,
   announcementSlotsQuerySchema,
   audienceCountBodySchema,
+  audiencePeopleBodySchema,
   createAnnouncementBodySchema,
   createAnnouncementImageBodySchema,
   listAnnouncementRegistrationsQuerySchema,
@@ -23,6 +24,7 @@ export const updateAnnouncement = { params: idParamSchema, body: updateAnnouncem
 export const changeStatus = { params: idParamSchema };
 export const createImageUpload = { body: createAnnouncementImageBodySchema };
 export const audienceCount = { body: audienceCountBodySchema };
+export const audiencePeople = { body: audiencePeopleBodySchema };
 export const listRegistrations = { params: idParamSchema, query: listAnnouncementRegistrationsQuerySchema };
 export const searchPeople = { query: announcementPeopleQuerySchema };
 export const reach = { query: announcementReachQuerySchema };

@@ -40,6 +40,7 @@ import {
   type AnnouncementStatsView,
   type AnnouncementStep,
   type AnnouncementView,
+  type AudiencePeopleBody,
   type CompanyAnnouncementPayload,
   type CreateAnnouncementBody,
   type CreateAnnouncementImageBody,
@@ -51,7 +52,7 @@ import {
 import { toCsv } from '../utils/csv';
 import { karachiClock, karachiDay, karachiMonth } from '../utils/time';
 import { nationalRows, prefixOf } from './drugAccess.service';
-import { countAudience, matchesAudience, membersOf } from './announcementAudience.service';
+import { audienceUserIds, countAudience, matchesAudience, membersOf } from './announcementAudience.service';
 import { cancelReminders, rescheduleReminders } from './announcementReminder.service';
 import { peopleByIds, searchPeople as findPeople } from './announcementPeople.service';
 import { allowanceOf, assertReach, claimPost, releasePost } from './announcementAllowance.service';
@@ -856,6 +857,41 @@ export const audienceCount = async (audience: AnnouncementAudience, byRuleOnly =
   return { users: await countAudience(audience) };
 };
 
+/**
+ * `POST /announcements/audience-people`: who this audience reaches now, by
+ * name, a page at a time. The same people audienceCount counts, sorted by
+ * name; someone deleted altogether is left out. Audited, audience and all.
+ */
+export const audiencePeople = async (
+  scope: Audited,
+  body: AudiencePeopleBody,
+): Promise<{ people: AnnouncementPersonView[]; meta: PageMeta }> => {
+  const ids = await audienceUserIds(body.audience);
+  const named = ids.length > 0 ? await User.find({ _id: { $in: ids } }).select('name') : [];
+  const sorted = named
+    .map((user) => ({ id: String(user._id), name: user.name }))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.id.localeCompare(b.id));
+  const start = (body.page - 1) * body.limit;
+  const pageIds = sorted.slice(start, start + body.limit).map((person) => person.id);
+
+  await writeAudit(scope, {
+    action: 'announcement.people.read',
+    entity: 'announcement',
+    entityId: null,
+    after: { audience: body.audience, page: body.page, limit: body.limit },
+    requestId: scope.requestId ?? null,
+  });
+
+  const views = await peopleByIds(pageIds);
+  return {
+    people: pageIds.flatMap((id) => {
+      const view = views.get(id);
+      return view ? [view] : [];
+    }),
+    meta: pageMeta(body.page, body.limit, sorted.length),
+  };
+};
+
 /* ------------------------------------------------------------------ *
  * Measurement and registrations
  * ------------------------------------------------------------------ */
@@ -961,6 +997,7 @@ export default {
   withdrawAnnouncement,
   createImageUpload,
   audienceCount,
+  audiencePeople,
   getStats,
   listRegistrations,
   registrationsCsv,
