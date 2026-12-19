@@ -37,12 +37,12 @@ import type {
 } from '../shared/prescription.schema';
 import { LIST_SECTIONS, prescriptionSectionsSchema, prescriptionViewSchema } from '../shared/prescription.schema';
 import type { PageMeta, SignedUrlView } from '../shared';
-import { addDays, ageFromDob, karachiDayRange } from '../utils/time';
+import { addDays, karachiDayRange } from '../utils/time';
 import { applyOps, isEmpty, wireSections } from './prescriptionOps.service';
 import { nextPrescriptionNumber } from './counter.service';
 import { countDrugUsage, linkMedicines, settleMedicines } from './drug.service';
 import { findPatientOrFail, linkPatient, patientMatch, toPatientSummary, visiblePatients } from './patient.service';
-import { renderPrescription, renderPreview } from './pdf.service';
+import { printPatientOf, renderPrescription, renderPreview } from './pdf.service';
 import { findOwnTemplate, markTemplateUsed } from './template.service';
 import { newVerificationCode, verificationOf } from './verify.service';
 import { changeVisitStatus, ensureVisit } from './visit.service';
@@ -772,9 +772,8 @@ export const revisePrescription = async (scope: Scope, id: string, body: ReviseP
 export const printFileOf = async (prescription: PrescriptionDoc): Promise<SignedUrlView & { driver: string }> => {
   if (!prescription.pdfKey) {
     const patient = await Patient.findById(prescription.patientId);
-    const age = patient?.dob ? ageFromDob(patient.dob) : (patient?.age ?? null);
     // eslint-disable-next-line no-param-reassign
-    prescription.pdfKey = await renderPrescription(prescription, patient?.name ?? '', age);
+    prescription.pdfKey = await renderPrescription(prescription, printPatientOf(patient));
     await prescription.save();
   }
 
@@ -861,11 +860,10 @@ export const previewPrescription = async (scope: Scope, id: string): Promise<Sig
   const prescription = await getPrescriptionDoc(scope, id);
 
   const patient = await Patient.findById(prescription.patientId);
-  const age = patient?.dob ? ageFromDob(patient.dob) : (patient?.age ?? null);
 
   // A draft has no snapshot, so the letterhead is read as it stands today.
   const letterhead = await buildLetterheadSnapshot(prescription, (await User.findById(prescription.doctorId))?.name ?? '');
-  const key = await renderPreview(prescription, patient?.name ?? '', age, letterhead);
+  const key = await renderPreview(prescription, printPatientOf(patient), letterhead);
 
   const signed = await signedGetUrl(key);
   await writeAudit(scope, {

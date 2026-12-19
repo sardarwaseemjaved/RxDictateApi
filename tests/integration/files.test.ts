@@ -121,7 +121,7 @@ describe('Signed downloads from the local storage driver', () => {
     expect(preview.body.data.contentType).toBe('text/html; charset=utf-8');
 
     const served = await follow(preview.body.data.url).expect(200);
-    expect(served.text).toContain('NOT VALID');
+    expect(served.text).toContain('Not valid until the doctor approves it');
   });
 
   test('a report page link works the same way', async () => {

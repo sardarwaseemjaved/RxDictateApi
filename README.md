@@ -1370,6 +1370,17 @@ prescription reads exactly like a dictated one.
 The print file is rendered on first ask rather than at approval, so an approval
 never waits on a renderer. With `PDF_RENDERER_URL` set, the HTML is posted there
 and the PDF stored; without one, the HTML is stored and `meta.format` says so.
+The page is the web app's printed page, part for part and with the same sizes
+([src/services/printPage.ts](src/services/printPage.ts), worded by
+[src/services/printout.service.ts](src/services/printout.service.ts)), so a
+prescription printed from the phone matches one printed from the web: change one,
+change the other. A script in the page splits a long prescription the way the
+web app does, each column on its own, repeating the letterhead, the patient and
+the footer with its QR on every sheet, and never splitting a line. Where the web
+app's font, Albert Sans, isn't installed, the page measures the font it has and
+adjusts the letter spacing so lines wrap where the web's do. A renderer that runs
+no scripts still prints everything, flowing on to the next sheet. A file already
+stored keeps the layout it was made with.
 
 `editLog` records every typed correction and `correctedBySpeech` marks every
 dictated one. Together they are how the accuracy of the voice pipeline gets

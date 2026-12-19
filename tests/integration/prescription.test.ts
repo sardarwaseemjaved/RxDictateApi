@@ -634,8 +634,9 @@ describe('Prescriptions', () => {
       expect(new Date(preview.body.data.expiresAt).getTime()).toBeGreaterThan(Date.now());
 
       const page = await readPreview(preview.body.data.url);
-      expect(page).toContain('DRAFT');
-      expect(page).toContain('NOT VALID');
+      // Marked as the web app's page marks it.
+      expect(page).toContain('<p class="watermark">Draft</p>');
+      expect(page).toContain('Not valid until the doctor approves it');
       // The letterhead is read live, because there is no frozen one yet.
       expect(page).toContain('Shifa Clinic');
       expect(page).toContain('12 Jail Road, Lahore');
@@ -658,7 +659,8 @@ describe('Prescriptions', () => {
       const preview = await request(app).get(`/api/v1/prescriptions/${draft.id}/preview`).set(headers).expect(200);
       const page = await readPreview(preview.body.data.url);
 
-      expect(page).not.toContain('NOT VALID');
+      expect(page).not.toContain('Not valid until the doctor approves it');
+      expect(page).not.toContain('class="watermark"');
       expect(page).toContain(approved.body.data.number);
     });
 

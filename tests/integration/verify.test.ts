@@ -377,17 +377,25 @@ describe('Verifying a printout', () => {
       const { doctor, patientId } = await aClinic('+923008800401', 'Dr Verify');
       const approved = await approve(doctor, (await aPatient(doctor)).id);
 
-      const html = prescriptionHtml((await Prescription.findById(approved.id))!, 'Muhammad Ali Khan', 52);
-      const footer = /<span class="rx-id"><span class="qr">(<svg[^]*?<\/svg>)<\/span><span>([^<]*)<\/span>/.exec(html);
+      const patient = { name: 'Muhammad Ali Khan', age: 52, sex: 'male' as const, mrNo: 'MR-10001', allergies: [] };
+      const html = prescriptionHtml((await Prescription.findById(approved.id))!, patient, null);
+      const footer = /<span class="qr"[^>]*>(<svg[^]*?<\/svg>)<\/span>\s*<div>\s*<p class="t-strong">([^<]*)<\/p>/.exec(
+        html,
+      );
       expect(footer).not.toBeNull();
       expect(decodeQr(footer![1])).toBe(approved.verification.url);
-      expect(footer![2]).toContain(approved.number);
+      expect(footer![2]).toBe(`Rx ID: ${approved.number}`);
 
       const draft = await aDraft(doctor, patientId);
-      const preview = prescriptionHtml((await Prescription.findById(draft.id))!, 'Test Patient', 40, {
-        draft: true,
-        letterhead: approved.letterheadSnapshot,
-      });
+      const preview = prescriptionHtml(
+        (await Prescription.findById(draft.id))!,
+        { ...patient, name: 'Test Patient' },
+        null,
+        {
+          draft: true,
+          letterhead: approved.letterheadSnapshot,
+        },
+      );
       expect(preview).not.toContain('<svg');
       expect(preview).not.toContain('class="qr"');
       expect(preview).not.toContain('RX-');
