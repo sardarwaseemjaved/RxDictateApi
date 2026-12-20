@@ -128,6 +128,11 @@ const PERMISSIONS: Record<Action, readonly Role[]> = {
   // The review queue. contentManager gets nothing here: it is for announcements.
   'submission.review': ['platformAdmin', 'reviewer'],
 
+  // The national list: a reviewer reads it to judge what is sent, and only the
+  // admin loads DRAP's file into it.
+  'drug.catalog.read': ['platformAdmin', 'reviewer'],
+  'drug.catalog.import': ['platformAdmin'],
+
   // Announcements are written and published by RxDictate's own team,
   // including sponsored ones set up for a company. A company's own arrive
   // through the review queue as drafts, and are published here too.

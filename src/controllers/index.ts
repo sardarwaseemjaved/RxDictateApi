@@ -1,6 +1,7 @@
 export * as announcementController from './announcement.controller';
 export * as appointmentController from './appointment.controller';
 export * as authController from './auth.controller';
+export * as catalogController from './catalog.controller';
 export * as companyController from './company.controller';
 export * as drugController from './drug.controller';
 export * as drugListController from './drugList.controller';

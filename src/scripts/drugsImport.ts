@@ -9,7 +9,8 @@
  * inserted and a known one updated. Nothing is ever removed unless
  * --discontinue-missing says so, and --dry-run changes nothing at all.
  *
- * Writes to the database MONGODB_URL names.
+ * Writes to the database MONGODB_URL names. The console's Medicines page loads
+ * the same file through POST /catalog/import, with the same rules.
  */
 import { readFileSync } from 'fs';
 import mongoose from 'mongoose';

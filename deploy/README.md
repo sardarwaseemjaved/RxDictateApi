@@ -236,6 +236,10 @@ columns are in the main README, under **Medicines**:
 cd /srv/clinic-api && node dist/scripts/drugsImport.js /path/to/drap.csv
 ```
 
+The platform admin can do the same from the console instead, with no copy to the
+server: **Medicines → Load DRAP file** checks the file first (the dry run), then
+loads it, with the same rules and the same tick box for retiring what it leaves out.
+
 ### 6. Start on boot, rotate logs
 
 On the server, run this. It prints a `sudo ...` command; run that too:

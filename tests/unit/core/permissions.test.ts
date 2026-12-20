@@ -132,7 +132,7 @@ describe('The permissions table', () => {
       expect(roleSchema.options.filter((role) => can(role, 'settings.platform.update'))).toEqual(['platformAdmin']);
     });
 
-    test("the platform's roles hold none of a clinic's actions: their own staff, companies, the queue and settings", () => {
+    test("the platform's roles hold none of a clinic's actions: their own staff, companies, the queue, the national list and settings", () => {
       expect([...actionsFor('platformAdmin')].sort()).toEqual(
         [
           'member.read',
@@ -145,6 +145,8 @@ describe('The permissions table', () => {
           'company.update',
           'company.suspend',
           'submission.review',
+          'drug.catalog.read',
+          'drug.catalog.import',
           'announcement.read',
           'announcement.create',
           'announcement.publish',
@@ -152,7 +154,9 @@ describe('The permissions table', () => {
           'announcement.people.read',
         ].sort(),
       );
-      expect([...actionsFor('reviewer')].sort()).toEqual(['company.read', 'settings.read', 'submission.review'].sort());
+      expect([...actionsFor('reviewer')].sort()).toEqual(
+        ['company.read', 'settings.read', 'submission.review', 'drug.catalog.read'].sort(),
+      );
       expect([...actionsFor('contentManager')].sort()).toEqual(
         [
           'settings.read',

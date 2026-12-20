@@ -158,6 +158,11 @@ export const ACTIONS = [
   // Deciding what the review queue holds: approve, reject, or ask for changes.
   'submission.review',
 
+  // The national medicine list, in RxDictate's console: browsing it, and
+  // loading DRAP's file into it (checked first, then loaded).
+  'drug.catalog.read',
+  'drug.catalog.import',
+
   // Announcements, in RxDictate's console: reading them, writing drafts and
   // edits, and publishing or withdrawing them.
   'announcement.read',

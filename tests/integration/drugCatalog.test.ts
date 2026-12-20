@@ -170,6 +170,105 @@ describe('The national catalog', () => {
     });
   });
 
+  describe("the console's Medicines page", () => {
+    const aPlatformMember = async (admin: SignedIn, phone: string, role: string): Promise<SignedIn> => {
+      await request(app).post('/api/v1/members').set(headersFor(admin)).send({ phone, role }).expect(201);
+      return signIn(phone);
+    };
+    const check = (actor: SignedIn, csv: string, discontinueMissing = false) =>
+      request(app).post('/api/v1/catalog/import/check').set(headersFor(actor)).send({ csv, discontinueMissing });
+    const load = (actor: SignedIn, csv: string, discontinueMissing = false) =>
+      request(app).post('/api/v1/catalog/import').set(headersFor(actor)).send({ csv, discontinueMissing });
+
+    test('a reviewer browses but never loads; a content manager and a clinic get neither', async () => {
+      const admin = await aPlatformAdmin('+923013340001');
+      const reviewer = await aPlatformMember(admin, '+923013340002', 'reviewer');
+      const contentManager = await aPlatformMember(admin, '+923013340003', 'contentManager');
+      const { doctor } = await aClinic('+923013340004');
+
+      await request(app).get('/api/v1/catalog').set(headersFor(admin)).expect(200);
+      await request(app).get('/api/v1/catalog').set(headersFor(reviewer)).expect(200);
+      await check(reviewer, FIXTURE).expect(403);
+      await load(reviewer, FIXTURE).expect(403);
+      await request(app).get('/api/v1/catalog').set(headersFor(contentManager)).expect(403);
+      await check(contentManager, FIXTURE).expect(403);
+      await request(app).get('/api/v1/catalog').set(headersFor(doctor)).expect(403);
+      await load(doctor, FIXTURE).expect(403);
+      expect(await Drug.countDocuments()).toBe(0);
+    });
+
+    test('a check changes nothing; a load inserts, then updates, and names who did it', async () => {
+      const admin = await aPlatformAdmin('+923013340011');
+      const before = await snapshot();
+
+      const checked = await check(admin, FIXTURE).expect(200);
+      expect(checked.body.data).toMatchObject({ dryRun: true, inserted: 7, updated: 0, discontinued: 0 });
+      expect(checked.body.data.skipped).toHaveLength(3);
+      expect(checked.body.data.skipped[0]).toEqual({ line: 9, registrationNo: '', reason: 'no registration number' });
+      expect(await snapshot()).toBe(before);
+
+      const first = await load(admin, FIXTURE).expect(200);
+      expect(first.body.data).toMatchObject({ dryRun: false, inserted: 7, updated: 0 });
+      const second = await load(admin, FIXTURE).expect(200);
+      expect(second.body.data).toMatchObject({ inserted: 0, updated: 7 });
+      expect(await Drug.countDocuments({ scope: 'national' })).toBe(7);
+
+      const entry = await AuditLog.findOne({ action: 'drug.import' }).sort({ _id: 1 }).lean();
+      expect(String(entry?.actorId)).toBe(admin.userId);
+      expect(entry?.after).toMatchObject({ inserted: 7, skipped: 3, by: 'console' });
+    });
+
+    test("a company's product is left alone, and missing rows retire only when asked", async () => {
+      const admin = await aPlatformAdmin('+923013340021');
+      await load(admin, FIXTURE).expect(200);
+      await Drug.updateOne({ drapRegNo: '002001' }, { $set: { companyId: new Types.ObjectId(), brand: 'Risek (Getz)' } });
+
+      const only = `${HEADER}\n001234,Panadol,Paracetamol 500mg,500mg,Tablet,10x10,GSK\n002001,Risek,,20mg,Capsule,14,Getz`;
+      const kept = await load(admin, only).expect(200);
+      expect(kept.body.data).toMatchObject({ updated: 1, discontinued: 0 });
+      expect(kept.body.data.skipped[0].reason).toContain('a company owns this product');
+      expect(await Drug.countDocuments({ status: 'discontinued' })).toBe(0);
+
+      const retired = await load(admin, only, true).expect(200);
+      expect(retired.body.data.discontinued).toBe(5);
+      expect(await Drug.findOne({ drapRegNo: '002001' }).lean()).toMatchObject({ brand: 'Risek (Getz)', status: 'active' });
+    });
+
+    test('a bad file is CATALOG_FILE_INVALID and changes nothing', async () => {
+      const admin = await aPlatformAdmin('+923013340031');
+      const missing = await check(admin, 'registrationNo,brand\nA1,Panadol').expect(422);
+      expect(missing.body.error.code).toBe('CATALOG_FILE_INVALID');
+      expect(missing.body.error.message).toContain('composition');
+      const empty = await load(admin, `${HEADER}\n,No number,,1mg,Tablet,,`).expect(422);
+      expect(empty.body.error.code).toBe('CATALOG_FILE_INVALID');
+      expect(await Drug.countDocuments()).toBe(0);
+    });
+
+    test('the list searches by name and registration number, filters by status, and pages', async () => {
+      const admin = await aPlatformAdmin('+923013340041');
+      await load(admin, FIXTURE).expect(200);
+      await Drug.updateOne({ drapRegNo: '003003' }, { $set: { status: 'discontinued' } });
+      const list = (query: object) => request(app).get('/api/v1/catalog').set(headersFor(admin)).query(query).expect(200);
+
+      const all = await list({});
+      expect(all.body.meta).toMatchObject({ total: 7, page: 1 });
+      expect(all.body.data.map((drug: { brand: string }) => drug.brand).slice(0, 3)).toEqual([
+        'Augmentin',
+        'Calpol',
+        'Ceftriax',
+      ]);
+      expect((await list({ q: 'pana' })).body.data.map((drug: { brand: string }) => drug.brand)).toEqual([
+        'Panadol',
+        'Panadol Extra',
+      ]);
+      expect((await list({ q: '002001' })).body.data).toHaveLength(1);
+      expect((await list({ q: 'omepra' })).body.data[0].brand).toBe('Risek');
+      expect((await list({ status: 'discontinued' })).body.meta.total).toBe(1);
+      expect((await list({ status: 'active' })).body.meta.total).toBe(6);
+      expect((await list({ page: 2, limit: 5 })).body.meta).toMatchObject({ total: 7, totalPages: 2 });
+    });
+  });
+
   describe('the type-ahead', () => {
     const stages = (plan: unknown): string[] => {
       const node = plan as { stage?: string; inputStage?: unknown; inputStages?: unknown[]; queryPlan?: unknown };

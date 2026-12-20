@@ -711,6 +711,64 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: LAST_DOCTOR or LAST_ADMIN }
 
+  /catalog:
+    get:
+      tags: [Catalog]
+      summary: The national medicine list, paged (platformAdmin, reviewer)
+      description: |
+        The platform organisation only. q matches the start of a brand or composition word, as the
+        type-ahead does, or a registration number exactly. Sorted by brand, then strength.
+        meta is { page, limit, total, totalPages }.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/PracticeId' }
+        - { in: query, name: q, schema: { type: string, maxLength: 120 } }
+        - { in: query, name: status, schema: { type: string, enum: [active, discontinued] } }
+        - { in: query, name: source, schema: { type: string, enum: [drapImport, clinic, typed, company] } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200': { description: 'A list of drugViewSchema' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /catalog/import/check:
+    post:
+      tags: [Catalog]
+      summary: What loading DRAP's file would do, changing nothing (platformAdmin)
+      description: |
+        Body catalogImportBodySchema: the file's text, with the columns CATALOG_IMPORT_COLUMNS in any
+        order. Answers catalogImportSummarySchema with dryRun true: how many rows would be inserted,
+        updated and discontinued, and each skipped line with its reason. A missing column, or a file
+        with no usable row, is CATALOG_FILE_INVALID.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/PracticeId' }]
+      requestBody:
+        content:
+          application/json:
+            example:
+              csv: "registrationNo,brand,composition,strength,form,pack,company\n001234,Panadol,Paracetamol 500mg,500mg,Tablet,10x10,GSK"
+              discontinueMissing: false
+      responses:
+        '200': { description: catalogImportSummarySchema }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { description: CATALOG_FILE_INVALID }
+
+  /catalog/import:
+    post:
+      tags: [Catalog]
+      summary: Load DRAP's file into the national list (platformAdmin)
+      description: |
+        The same body and rules as /catalog/import/check, and the same as yarn drugs:import: keyed by
+        registration number, so loading twice is safe; a product a company owns is never changed or
+        discontinued; nothing is removed unless discontinueMissing is true. Audited as drug.import in
+        the caller's name.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/PracticeId' }]
+      responses:
+        '200': { description: catalogImportSummarySchema, with dryRun false }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { description: CATALOG_FILE_INVALID }
+
   /companies:
     get:
       tags: [Companies]

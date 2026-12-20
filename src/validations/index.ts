@@ -1,6 +1,7 @@
 export * as announcementValidation from './announcement.validation';
 export * as appointmentValidation from './appointment.validation';
 export * as authValidation from './auth.validation';
+export * as catalogValidation from './catalog.validation';
 export * as companyValidation from './company.validation';
 export * as drugValidation from './drug.validation';
 export * as drugListValidation from './drugList.validation';

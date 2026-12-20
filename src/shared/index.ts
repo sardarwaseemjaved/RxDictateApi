@@ -30,6 +30,7 @@ export * from './history.schema';
 export * from './template.schema';
 export * from './voice.schema';
 export * from './drug.schema';
+export * from './catalog.schema';
 export * from './notification.schema';
 export * from './realtime.schema';
 export * from './verify.schema';

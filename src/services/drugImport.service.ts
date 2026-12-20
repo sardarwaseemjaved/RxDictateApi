@@ -1,11 +1,13 @@
 import { Drug, drugKeys, Practice, type IDrug } from '../models';
 import { writeAudit } from '../core/audit';
 import type { Scope } from '../core/db';
+import { AppError } from '../core/errors';
+import { CATALOG_IMPORT_COLUMNS, type CatalogImportSummary } from '../shared/catalog.schema';
 import type { MedicineItem } from '../shared/prescription.schema';
 import { parseCsv } from '../utils/csv';
 
 /** The columns a file must have, in any order. */
-export const IMPORT_COLUMNS = ['registrationNo', 'brand', 'composition', 'strength', 'form', 'pack', 'company'] as const;
+export const IMPORT_COLUMNS = CATALOG_IMPORT_COLUMNS;
 type Column = (typeof IMPORT_COLUMNS)[number];
 
 /**
@@ -35,15 +37,11 @@ export interface ImportOptions {
   dryRun?: boolean;
   /** Mark national rows that are not in the file as discontinued. Without it, nothing is ever removed. */
   discontinueMissing?: boolean;
+  /** Who loaded it from the console. A script leaves it out, and its entry goes on the platform. */
+  by?: Scope;
 }
 
-export interface ImportSummary {
-  dryRun: boolean;
-  inserted: number;
-  updated: number;
-  discontinued: number;
-  skipped: { line: number; registrationNo: string; reason: string }[];
-}
+export type ImportSummary = CatalogImportSummary;
 
 /** One bulk write at a time, so a big file cannot build one enormous command. */
 const BATCH = 1000;
@@ -76,18 +74,19 @@ export const auditOnPlatform = async (action: string, after: unknown): Promise<b
  * A row skipped for a missing brand still names its registration number, so
  * `discontinueMissing` does not retire a product over a bad line. A file with
  * nothing usable in it is refused rather than read as "every product is gone".
+ * Both refusals are CATALOG_FILE_INVALID, and change nothing.
  *
  * A product a company owns is left as it is, and never discontinued by a file:
  * what it says changes only through that company's reviewed submissions.
  */
 export const importDrugs = async (csv: string, options: ImportOptions = {}): Promise<ImportSummary> => {
-  const { dryRun = false, discontinueMissing = false } = options;
+  const { dryRun = false, discontinueMissing = false, by } = options;
 
   const [header, ...rows] = parseCsv(csv);
   const columns = (header ?? []).map((name) => name.trim().toLowerCase());
   const missing = IMPORT_COLUMNS.filter((column) => !columns.includes(column.toLowerCase()));
   if (missing.length > 0) {
-    throw new Error(`The file is missing these columns: ${missing.join(', ')}`);
+    throw new AppError('CATALOG_FILE_INVALID', `The file is missing these columns: ${missing.join(', ')}`, { missing });
   }
   const read = (row: string[], column: Column): string => (row[columns.indexOf(column.toLowerCase())] ?? '').trim();
 
@@ -116,7 +115,7 @@ export const importDrugs = async (csv: string, options: ImportOptions = {}): Pro
   });
 
   if (usable.length === 0) {
-    throw new Error('Nothing in the file can be imported, so nothing was changed.');
+    throw new AppError('CATALOG_FILE_INVALID', 'Nothing in the file can be imported, so nothing was changed.');
   }
 
   const found = await Drug.find({ scope: 'national', drapRegNo: { $in: [...named] } }).select('drapRegNo aliases companyId');
@@ -185,12 +184,17 @@ export const importDrugs = async (csv: string, options: ImportOptions = {}): Pro
     summary.discontinued = (await Drug.updateMany(stillAround, { $set: { status: 'discontinued' } })).modifiedCount;
   }
 
-  await auditOnPlatform('drug.import', {
+  const counts = {
     inserted: summary.inserted,
     updated: summary.updated,
     discontinued: summary.discontinued,
     skipped: summary.skipped.length,
-  });
+  };
+  if (by) {
+    await writeAudit(by, { action: 'drug.import', entity: 'drug', after: { ...counts, by: 'console' } });
+  } else {
+    await auditOnPlatform('drug.import', counts);
+  }
 
   return summary;
 };

@@ -46,6 +46,9 @@ export const ERROR_CODES = [
   // The review queue
   'SUBMISSION_WRONG_STATUS',
 
+  // The national medicine list
+  'CATALOG_FILE_INVALID',
+
   // Announcements
   'ANNOUNCEMENT_WRONG_STATUS',
   'ANNOUNCEMENT_WITHDRAWN',
@@ -127,6 +130,9 @@ export const ERROR_STATUS: Record<ErrorCode, number> = {
 
   /** The submission is not in a state that allows this: approving a withdrawn one, editing a pending one. `details.status` says which. */
   SUBMISSION_WRONG_STATUS: 409,
+
+  /** DRAP's file can't be loaded: a column is missing, or no row is usable. The message says which; nothing changed. */
+  CATALOG_FILE_INVALID: 422,
 
   /** The announcement is not in a state that allows this: publishing a withdrawn one, withdrawing a draft. `details.status` says which. */
   ANNOUNCEMENT_WRONG_STATUS: 409,
