@@ -593,6 +593,45 @@ paths:
         '404': { description: NOT_FOUND, including a row the caller cannot see }
         '409': { description: CONFLICT }
 
+  /drug-lists/clinic/csv/check:
+    post:
+      tags: [Medicines]
+      summary: What a CSV would add to the clinic's list, changing nothing (doctor, medicineManager)
+      description: |
+        Body clinicCsvBodySchema: the file's text. Columns CLINIC_CSV_COLUMNS in any order and case;
+        only brand is required, other columns are ignored. At most CLINIC_CSV_MAX_ROWS rows. Answers
+        clinicCsvCheckViewSchema: each row's outcome (new, reuse, onList) or, for a row that would be
+        skipped, its problems as sentences (no brand, an unknown form, a field too long, the same
+        medicine earlier in the file). A file without a brand column, with no rows or too many is
+        VALIDATION_ERROR.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/PracticeId' }]
+      requestBody:
+        content:
+          application/json:
+            example:
+              csv: "brand,composition,strength,form,pack,company\nPanadol,Paracetamol 500mg,500mg,Tablet,10x10,GSK"
+      responses:
+        '200': { description: clinicCsvCheckViewSchema }
+        '400': { description: VALIDATION_ERROR }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /drug-lists/clinic/csv:
+    post:
+      tags: [Medicines]
+      summary: Add a CSV's medicines to the clinic's list, skipping rows with problems (doctor, medicineManager)
+      description: |
+        The same body and checks as /drug-lists/clinic/csv/check. Every row without a problem goes on
+        the clinic's list as Add would put it (an exact duplicate is reused); a row with a problem is
+        skipped and listed with why, and never holds up the rest. One live medicines message at the
+        end. Answers clinicCsvLoadViewSchema.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/PracticeId' }]
+      responses:
+        '200': { description: clinicCsvLoadViewSchema }
+        '400': { description: VALIDATION_ERROR }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /drug-lists/{owner}:
     parameters:
       - in: path

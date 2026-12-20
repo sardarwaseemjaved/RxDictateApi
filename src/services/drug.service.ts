@@ -308,28 +308,56 @@ export const countDrugUsage = async (scope: Scope, medicines: MedicineLine[], at
   );
 };
 
-/**
- * POST /drugs: a medicine for the clinic's list or the doctor's own.
- *
- * An exact duplicate the caller can already see is reused and put on that list.
- * For the clinic's list that leaves out the caller's own typed rows, which can
- * only go on their own. Answers whether anything new was made.
- */
-export const createDrug = async (
-  scope: Audited,
-  body: CreateDrugBody,
-): Promise<{ item: DrugListItemView; created: boolean }> => {
-  const { for: owner, ...fields } = body;
-  const keys = drugKeys(fields);
-  const isClinic = owner === 'clinic';
+/** What a list's own medicine is made of: everything `POST /drugs` takes but whose list. */
+export type MedicineFields = Omit<CreateDrugBody, 'for'>;
 
+type Match = { drug: DrugDoc | null; isOnList: boolean };
+
+/**
+ * For each identity, the row the caller can see that a new medicine for this
+ * list would be: an exact duplicate is reused rather than made again. For the
+ * clinic's list that leaves out the caller's own typed rows, which can only go
+ * on their own. One query however many identities, so a file is checked at once.
+ */
+export const matchMedicines = async (
+  scope: Scope,
+  owner: DrugListOwner,
+  identityKeys: string[],
+): Promise<Map<string, Match>> => {
   const seen = await Drug.find({
-    identityKey: keys.identityKey,
+    identityKey: { $in: identityKeys },
     status: 'active',
-    $or: isClinic ? [nationalRows, clinicRows(scope)] : visibleTo(scope),
+    $or: owner === 'clinic' ? [nationalRows, clinicRows(scope)] : visibleTo(scope),
   });
   const { mine, clinic } = await listsFor(scope);
-  const existing = bestOf(seen, mine, clinic);
+  const list = owner === 'clinic' ? clinic : mine;
+  return new Map(
+    identityKeys.map((identityKey) => {
+      const drug = bestOf(
+        seen.filter((row) => row.identityKey === identityKey),
+        mine,
+        clinic,
+      );
+      return [identityKey, { drug, isOnList: drug !== null && list.has(String(drug._id)) }];
+    }),
+  );
+};
+
+/**
+ * A medicine on the clinic's list or the doctor's own: an exact duplicate is
+ * reused, otherwise a row is made. Answers the row, whether it was made, and
+ * whether it went on the list just now. `announce: false` leaves the live
+ * message to the caller, which a file of many rows sends once.
+ */
+export const addMedicine = async (
+  scope: Audited,
+  owner: DrugListOwner,
+  fields: MedicineFields,
+  options: { announce?: boolean } = {},
+): Promise<{ drug: DrugDoc; created: boolean; added: boolean }> => {
+  const keys = drugKeys(fields);
+  const isClinic = owner === 'clinic';
+  const existing = (await matchMedicines(scope, owner, [keys.identityKey])).get(keys.identityKey)?.drug ?? null;
 
   let drug: DrugDoc | null = existing;
   if (!drug) {
@@ -365,10 +393,21 @@ export const createDrug = async (
   }
 
   const { _id: drugId } = drug!;
-  if (await addToList(scope.practiceId, isClinic ? null : scope.actorId, drugId, scope.actorId)) {
-    await recordAdded(scope, owner, drugId);
+  const added = await addToList(scope.practiceId, isClinic ? null : scope.actorId, drugId, scope.actorId);
+  if (added) {
+    await recordAdded(scope, owner, drugId, null, options);
   }
-  return { item: await viewOfItem(scope, owner, drug!), created: !existing };
+  return { drug: drug!, created: !existing, added };
+};
+
+/** POST /drugs: a medicine for the clinic's list or the doctor's own. Answers whether anything new was made. */
+export const createDrug = async (
+  scope: Audited,
+  body: CreateDrugBody,
+): Promise<{ item: DrugListItemView; created: boolean }> => {
+  const { for: owner, ...fields } = body;
+  const { drug, created } = await addMedicine(scope, owner, fields);
+  return { item: await viewOfItem(scope, owner, drug), created };
 };
 
 const isDuplicateKey = (error: unknown): boolean => (error as { code?: number }).code === 11000;

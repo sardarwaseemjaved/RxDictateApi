@@ -86,13 +86,16 @@ export const drugSuggestionSchema = drugViewSchema.extend({
 });
 export type DrugSuggestion = z.infer<typeof drugSuggestionSchema>;
 
+/** The longest each text field of a medicine may be, in characters. */
+export const DRUG_FIELD_MAX = { brand: 200, generic: 500, strength: 60, pack: 60, company: 200 } as const;
+
 const drugFields = {
-  brand: z.string().trim().min(1).max(200),
-  generic: z.string().trim().max(500),
-  strength: z.string().trim().max(60),
+  brand: z.string().trim().min(1).max(DRUG_FIELD_MAX.brand),
+  generic: z.string().trim().max(DRUG_FIELD_MAX.generic),
+  strength: z.string().trim().max(DRUG_FIELD_MAX.strength),
   form: medicineFormSchema,
-  pack: z.string().trim().max(60),
-  company: z.string().trim().max(200),
+  pack: z.string().trim().max(DRUG_FIELD_MAX.pack),
+  company: z.string().trim().max(DRUG_FIELD_MAX.company),
 };
 
 /**
@@ -151,3 +154,60 @@ export const drugListItemViewSchema = z.object({
   proposal: submissionSummarySchema.nullable(),
 });
 export type DrugListItemView = z.infer<typeof drugListItemViewSchema>;
+
+/* ------------------------------------------------------------------ *
+ * The clinic's list from a CSV (the web only)
+ * ------------------------------------------------------------------ */
+
+export const CLINIC_CSV_MAX_ROWS = 500;
+
+/**
+ * The columns a clinic's file may have, in any order and any case. Only
+ * `brand` is required; any other column is ignored, so DRAP's file works too.
+ */
+export const CLINIC_CSV_COLUMNS = ['brand', 'composition', 'strength', 'form', 'pack', 'company'] as const;
+
+/**
+ * `POST /drug-lists/clinic/csv/check` and `POST /drug-lists/clinic/csv`: the
+ * file's text. 500 rows are far under the API's JSON limit.
+ */
+export const clinicCsvBodySchema = z.object({ csv: z.string().min(1).max(1_000_000) });
+export type ClinicCsvBody = z.infer<typeof clinicCsvBodySchema>;
+
+/**
+ * What a row comes to: `new` makes a clinic medicine, `reuse` puts a medicine
+ * that already exists on the list, `onList` is already there. A row with
+ * problems is skipped and has no outcome.
+ */
+export const clinicCsvOutcomeSchema = z.enum(['new', 'reuse', 'onList']);
+export type ClinicCsvOutcome = z.infer<typeof clinicCsvOutcomeSchema>;
+
+/** One row of the file. `line` counts the header as line 1; a quoted line break moves it. */
+export const clinicCsvRowSchema = z.object({
+  line: z.number().int(),
+  brand: z.string(),
+  outcome: clinicCsvOutcomeSchema.nullable(),
+  /** Each a sentence naming what to fix. Empty for a row that loads. */
+  problems: z.array(z.string()),
+});
+export type ClinicCsvRow = z.infer<typeof clinicCsvRowSchema>;
+
+/** What loading the file would do. Changes nothing. */
+export const clinicCsvCheckViewSchema = z.object({
+  rows: z.array(clinicCsvRowSchema),
+  counts: z.object({
+    new: z.number().int(),
+    reuse: z.number().int(),
+    onList: z.number().int(),
+    skipped: z.number().int(),
+  }),
+});
+export type ClinicCsvCheckView = z.infer<typeof clinicCsvCheckViewSchema>;
+
+/** What loading did: the rows with problems were skipped, the rest added. */
+export const clinicCsvLoadViewSchema = z.object({
+  added: z.number().int(),
+  alreadyOnList: z.number().int(),
+  skipped: z.array(clinicCsvRowSchema),
+});
+export type ClinicCsvLoadView = z.infer<typeof clinicCsvLoadViewSchema>;

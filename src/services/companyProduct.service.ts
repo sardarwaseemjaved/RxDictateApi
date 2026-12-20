@@ -100,7 +100,7 @@ const MISSING: Record<keyof ProductFields, string> = {
 };
 
 /** The forms as the apps show them, for the one sentence that lists them. */
-const FORM_NAMES: Record<MedicineItem['form'], string> = {
+export const FORM_NAMES: Record<MedicineItem['form'], string> = {
   tab: 'Tablet',
   cap: 'Capsule',
   syp: 'Syrup',

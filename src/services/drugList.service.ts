@@ -114,6 +114,7 @@ export const recordAdded = async (
   owner: DrugListOwner,
   drugId: Types.ObjectId,
   usual: Usual | null = null,
+  options: { announce?: boolean } = {},
 ): Promise<void> => {
   await writeAudit(scope, {
     action: 'drugList.add',
@@ -122,7 +123,10 @@ export const recordAdded = async (
     after: { owner, usual },
     requestId: scope.requestId ?? null,
   });
-  announceMedicines(scope, owner, drugId);
+  // A file of many rows announces once, when it is done.
+  if (options.announce !== false) {
+    announceMedicines(scope, owner, drugId);
+  }
 };
 
 /** The item a drug has on a list, once it is known to be there. */

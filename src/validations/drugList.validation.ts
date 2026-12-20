@@ -1,4 +1,5 @@
 import {
+  clinicCsvBodySchema,
   drugListItemParamsSchema,
   drugListParamsSchema,
   listDrugListQuerySchema,
@@ -8,3 +9,4 @@ import {
 export const listItems = { params: drugListParamsSchema, query: listDrugListQuerySchema };
 export const putItem = { params: drugListItemParamsSchema, body: putDrugListItemBodySchema };
 export const removeItem = { params: drugListItemParamsSchema };
+export const clinicCsv = { body: clinicCsvBodySchema };

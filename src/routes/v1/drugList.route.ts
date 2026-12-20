@@ -16,6 +16,25 @@ const router = express.Router();
  */
 const manages = (req: Request): Action => (req.params.owner === 'clinic' ? 'drugList.clinic.manage' : 'drugList.own.manage');
 
+// The clinic's list from a CSV, on the web. A row with a problem is skipped, never the file.
+router.post(
+  '/clinic/csv/check',
+  requireAuth,
+  resolvePractice,
+  requireCan('drugList.clinic.manage'),
+  validate(drugListValidation.clinicCsv),
+  drugListController.checkClinicCsv,
+);
+
+router.post(
+  '/clinic/csv',
+  requireAuth,
+  resolvePractice,
+  requireCan('drugList.clinic.manage'),
+  validate(drugListValidation.clinicCsv),
+  drugListController.loadClinicCsv,
+);
+
 router.get(
   '/:owner',
   requireAuth,

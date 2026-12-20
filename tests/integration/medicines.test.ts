@@ -1,7 +1,7 @@
 import request from 'supertest';
 import app from '../../src/app';
 import setupTestDB from '../utils/setupTestDB';
-import { aClinic, aDraft, aPa, headersFor, pause, signIn, type SignedIn } from '../fixtures/clinic.fixture';
+import { aClinic, aDraft, aPa, aPlatformAdmin, headersFor, pause, signIn, type SignedIn } from '../fixtures/clinic.fixture';
 import { signedIn, startLive, type Live, type LiveClient } from '../fixtures/realtime.fixture';
 import { AuditLog, Drug, DrugList, DrugUsage } from '../../src/models';
 import { importDrugs } from '../../src/services/drugImport.service';
@@ -1095,6 +1095,117 @@ describe('The medicine manager', () => {
   });
 });
 
+describe("The clinic's list from a CSV", () => {
+  const CSV_HEADER = 'brand,composition,strength,form,pack,company';
+  const LONG = 'X'.repeat(201);
+  /** Line 2 onwards: a national match, two new, one already on the list, and four that are skipped. */
+  const FILE = [
+    CSV_HEADER,
+    'Panadol,Paracetamol,,Tablet,10x10,Acme',
+    'Local Syrup,,,Syrup,,',
+    'Already,,,Tablet,,',
+    ',No brand here,,Tablet,,',
+    'Gel Thing,,,Gel,,',
+    'Local Syrup,,,Syrup,,',
+    'Blank Form,,,,,',
+    `${LONG},,,Tablet,,`,
+  ].join('\n');
+
+  const check = (actor: SignedIn, csv: string) =>
+    request(app).post('/api/v1/drug-lists/clinic/csv/check').set(headersFor(actor)).send({ csv });
+  const load = (actor: SignedIn, csv: string) =>
+    request(app).post('/api/v1/drug-lists/clinic/csv').set(headersFor(actor)).send({ csv });
+  const clinicBrands = async (actor: SignedIn): Promise<string[]> =>
+    brands(
+      (await list(actor, 'clinic', { limit: 50 })).body.data.map((item: { drug: { brand: string } }) => item.drug),
+    ).sort();
+
+  test('the doctor and the medicine manager may upload; an assistant and the platform may not', async () => {
+    const { doctor } = await aClinic('+923015560001');
+    const manager = await aManager(doctor, '+923015560002');
+    const pa = await aPa(doctor, '+923015560003');
+    const admin = await aPlatformAdmin('+923015560004');
+    const one = `${CSV_HEADER}\nLocal,,,Tablet,,`;
+
+    await check(doctor, one).expect(200);
+    await check(manager, one).expect(200);
+    await load(manager, one).expect(200);
+    await check(pa, one).expect(403);
+    await load(pa, one).expect(403);
+    await check(admin, one).expect(403);
+    expect(await clinicBrands(doctor)).toEqual(['Local']);
+  });
+
+  test('a check says what each row comes to, and why a row is skipped, and saves nothing', async () => {
+    const { doctor } = await aClinic('+923015560011');
+    await catalog('Panadol');
+    await addOwn(doctor, { brand: 'Already', for: 'clinic' }).expect(201);
+    const before = { drugs: await Drug.countDocuments(), lists: JSON.stringify(await DrugList.find().lean()) };
+
+    const { body } = await check(doctor, FILE).expect(200);
+
+    expect(body.data.counts).toEqual({ new: 2, reuse: 1, onList: 1, skipped: 4 });
+    expect(body.data.rows.map((row: { line: number; outcome: string | null }) => [row.line, row.outcome])).toEqual([
+      [2, 'reuse'],
+      [3, 'new'],
+      [4, 'onList'],
+      [5, null],
+      [6, null],
+      [7, null],
+      [8, 'new'],
+      [9, null],
+    ]);
+    const problems = (line: number): string[] => body.data.rows.find((row: { line: number }) => row.line === line).problems;
+    expect(problems(5)).toEqual(['No brand name']);
+    expect(problems(6)[0]).toMatch(/^Form 'Gel' isn't one we know\. Use Tablet, Capsule/);
+    expect(problems(7)).toEqual(['The same medicine is already on line 3 of this file']);
+    expect(problems(9)).toEqual(['Brand name is longer than 200 characters']);
+    expect(problems(2)).toEqual([]);
+
+    expect(await Drug.countDocuments()).toBe(before.drugs);
+    expect(JSON.stringify(await DrugList.find().lean())).toBe(before.lists);
+  });
+
+  test('a load adds the good rows, reuses what exists, skips the rest with reasons, and is audited once', async () => {
+    const { doctor } = await aClinic('+923015560021');
+    await catalog('Panadol');
+    await addOwn(doctor, { brand: 'Already', for: 'clinic' }).expect(201);
+
+    const { body } = await load(doctor, FILE).expect(200);
+
+    expect(body.data).toMatchObject({ added: 3, alreadyOnList: 1 });
+    expect(body.data.skipped.map((row: { line: number }) => row.line)).toEqual([5, 6, 7, 9]);
+    expect(await clinicBrands(doctor)).toEqual(['Already', 'Blank Form', 'Local Syrup', 'Panadol']);
+    // Panadol is the national row, on the list, not a copy of it.
+    expect(await Drug.countDocuments({ brand: 'Panadol' })).toBe(1);
+    expect(await Drug.findOne({ brand: 'Blank Form' }).lean()).toMatchObject({ scope: 'clinic', form: 'other' });
+    expect(await Drug.findOne({ brand: 'Local Syrup' }).lean()).toMatchObject({ scope: 'clinic', form: 'syp' });
+
+    const audit = await AuditLog.find({ action: 'drugList.import' }).lean();
+    expect(audit).toHaveLength(1);
+    expect(audit[0].after).toMatchObject({ owner: 'clinic', added: 3, created: 2, alreadyOnList: 1, skipped: 4 });
+
+    const again = await load(doctor, FILE).expect(200);
+    expect(again.body.data).toMatchObject({ added: 0, alreadyOnList: 4 });
+  });
+
+  test('a file without a brand column, with no rows, or with more than 500 rows is refused', async () => {
+    const { doctor } = await aClinic('+923015560031');
+    const refused = async (csv: string, words: string) => {
+      const { body } = await check(doctor, csv).expect(400);
+      expect(body.error.code).toBe('VALIDATION_ERROR');
+      expect(body.error.message).toContain(words);
+    };
+
+    await refused('name,form\nPanadol,Tablet', 'needs a brand column');
+    await refused('brand,form', 'has no rows');
+    const big = [CSV_HEADER, ...Array.from({ length: 501 }, (_, at) => `Medicine ${at},,,Tablet,,`)].join('\n');
+    await refused(big, 'at most 500 rows; this one has 501');
+    await load(doctor, big).expect(400);
+    expect(await Drug.countDocuments()).toBe(0);
+  });
+});
+
 describe('Live updates', () => {
   let live: Live;
   const opened: LiveClient[] = [];
@@ -1240,5 +1351,15 @@ describe('Live updates', () => {
     ).forEach((topic) => {
       expect([topic, sockets.manager.changes(topic)]).toEqual([topic, []]);
     });
+  });
+
+  test('a CSV upload is heard once by everyone in the clinic, however many rows it adds', async () => {
+    const { doctor, sockets } = await everyoneInAClinic(70);
+    const csv = ['brand,form', 'One,Tablet', 'Two,Capsule', 'Three,Syrup'].join('\n');
+
+    await request(app).post('/api/v1/drug-lists/clinic/csv').set(headersFor(doctor)).send({ csv }).expect(200);
+
+    expect(await heard(sockets, CLINIC)).toEqual(CLINIC);
+    CLINIC.forEach((name) => expect(sockets[name].changes('medicines')).toHaveLength(1));
   });
 });

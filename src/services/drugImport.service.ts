@@ -26,11 +26,17 @@ const FORM_WORDS: [MedicineItem['form'], string[]][] = [
   ['syp', ['syp', 'syrup', 'syrups', 'suspension', 'elixir', 'linctus']],
 ];
 
-/** The file's form, as one of ours. Anything unknown is `other`. */
-export const formFromFile = (text: string): MedicineItem['form'] => {
+/** The file's form, as one of ours, or null when no word in it is one we know. */
+export const knownFormFromFile = (text: string): MedicineItem['form'] | null => {
   const words = new Set(text.toLowerCase().split(/[^a-z]+/));
-  return FORM_WORDS.find(([, known]) => known.some((word) => words.has(word)))?.[0] ?? 'other';
+  if (words.has('other')) {
+    return 'other';
+  }
+  return FORM_WORDS.find(([, known]) => known.some((word) => words.has(word)))?.[0] ?? null;
 };
+
+/** The file's form, as one of ours. Anything unknown is `other`. */
+export const formFromFile = (text: string): MedicineItem['form'] => knownFormFromFile(text) ?? 'other';
 
 export interface ImportOptions {
   /** Say what would happen, and change nothing. */
@@ -199,4 +205,4 @@ export const importDrugs = async (csv: string, options: ImportOptions = {}): Pro
   return summary;
 };
 
-export default { importDrugs, formFromFile, auditOnPlatform };
+export default { importDrugs, formFromFile, knownFormFromFile, auditOnPlatform };
