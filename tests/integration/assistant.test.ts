@@ -883,9 +883,11 @@ describe('The assistant flow', () => {
     test('lists what the doctor asked for, and booking takes it off the list', async () => {
       const { doctor, patientId } = await aClinic('+923007770050');
       const headers = headersFor(doctor, { location: true });
+      // A week from today, so it is never overdue whenever the test runs.
+      const due = karachiDay(addDays(new Date(), 7));
 
       const prescriptionId = await anApprovedRxWithFollowUp(doctor, patientId, {
-        date: '2026-12-01',
+        date: due,
         note: 'if no better',
       });
 
@@ -893,7 +895,7 @@ describe('The assistant flow', () => {
       expect(unbooked.body.data).toHaveLength(1);
       expect(unbooked.body.data[0]).toMatchObject({
         prescriptionId,
-        dueDate: '2026-12-01',
+        dueDate: due,
         note: 'if no better',
         isOverdue: false,
       });
@@ -902,7 +904,12 @@ describe('The assistant flow', () => {
       await request(app)
         .post('/api/v1/appointments')
         .set(headers)
-        .send({ patientId, at: '2026-12-01T10:00:00.000Z', kind: 'follow_up', prescriptionId })
+        .send({
+          patientId,
+          at: addMinutes(karachiDayRange(due).start, 10 * 60).toISOString(),
+          kind: 'follow_up',
+          prescriptionId,
+        })
         .expect(201);
 
       const after = await request(app).get('/api/v1/follow-ups').set(headers).expect(200);
