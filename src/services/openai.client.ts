@@ -93,6 +93,8 @@ const AUDIO_USD_PER_MINUTE: Record<string, number> = {
 const TOKEN_USD_PER_MILLION: Record<string, { input: number; output: number }> = {
   'gpt-4o-mini': { input: 0.15, output: 0.6 },
   'gpt-4o': { input: 2.5, output: 10 },
+  'gpt-4.1': { input: 2, output: 8 },
+  'gpt-4.1-mini': { input: 0.4, output: 1.6 },
 };
 
 export const audioCostUsd = (model: string, durationMs: number): number | null => {

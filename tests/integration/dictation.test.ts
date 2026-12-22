@@ -72,11 +72,12 @@ describe('Dictation through OpenAI', () => {
         name: 'Panadol',
         strength: '500mg',
         form: 'tab',
+        // Read by the server from the words as said: "subah shaam khane ke
+        // baad", "paanch din".
         timing: 'after_meal',
-        // The three flat numbers the model answers with, folded back into the
-        // pattern the contract uses.
         pattern: { m: 1, a: 0, n: 1 },
         durationDays: 5,
+        flags: [],
       });
       expect(prescription.source).toBe('voice');
 
@@ -104,7 +105,7 @@ describe('Dictation through OpenAI', () => {
       expect(chat.temperature).toBe(0);
       expect(chat.response_format.type).toBe('json_schema');
       expect(chat.response_format.json_schema.strict).toBe(true);
-      expect(chat.response_format.json_schema.schema.required).toEqual(['ops', 'spans']);
+      expect(chat.response_format.json_schema.schema.required).toEqual(['pieces', 'ops', 'spans']);
     });
 
     test("the names on the doctor's own list are given to the transcriber too", async () => {
@@ -172,7 +173,7 @@ describe('Dictation through OpenAI', () => {
         extraction: {
           ops: [
             // Only the dose was said, so only the dose is sent.
-            wireOp('update', 'medicines', { doseMorning: 1, doseAfternoon: 0, doseNight: 1 }, { itemId }),
+            wireOp('update', 'medicines', { doseSaid: 'subah shaam' }, { itemId }),
           ],
           spans: [],
         },
@@ -246,6 +247,178 @@ describe('Dictation through OpenAI', () => {
     });
   });
 
+  describe('every piece the extractor sorts', () => {
+    const piece = (id: string, section: string, english: string, itemId: string | null = null) => ({
+      id,
+      said: english,
+      english,
+      section,
+      itemId,
+      spanIds: [],
+    });
+
+    test('an op with no words is dropped, and each of its pieces becomes its own line', async () => {
+      const { doctor, patientId } = await aClinic('+923011110020');
+      const draft = await aDraft(doctor, patientId, 'voice');
+
+      stubOpenAi({
+        transcript: 'CBC, LFT aur urine RE karwa lein.',
+        extraction: {
+          pieces: [piece('p1', 'labs', 'CBC'), piece('p2', 'labs', 'LFT'), piece('p3', 'labs', 'Urine RE')],
+          ops: [wireOp('add', 'labs', { text: null }, { pieceIds: ['p1', 'p2', 'p3'] })],
+          spans: [],
+        },
+      });
+
+      await upload(doctor, draft.id, 1, speak('x')).expect(201);
+      expect((await settled(doctor, draft.id, 1)).status).toBe('applied');
+      const { sections } = await draftOf(doctor, draft.id);
+      expect(sections.labs.map((line: { text: string }) => line.text)).toEqual(['CBC', 'LFT', 'Urine RE']);
+    });
+
+    test('a complaint it sorted but wrote no op for still reaches the draft; the greeting does not', async () => {
+      const { doctor, patientId } = await aClinic('+923011110015');
+      const draft = await aDraft(doctor, patientId, 'voice');
+
+      stubOpenAi({
+        transcript: 'Hello this is doctor Khan, the patient has headache in the morning and medicine is Panadol.',
+        extraction: {
+          pieces: [
+            piece('p1', 'none', 'Hello, this is Doctor Khan'),
+            piece('p2', 'complaints', 'Headache in the morning'),
+            piece('p3', 'medicines', 'Panadol'),
+          ],
+          // The answer that dropped the complaint: only the medicine has an op.
+          ops: [{ ...wireMedicine(), pieceIds: ['p3'] }],
+          spans: [],
+        },
+      });
+
+      await upload(doctor, draft.id, 1, speak('x')).expect(201);
+      const segment = await settled(doctor, draft.id, 1);
+      expect(segment.status).toBe('applied');
+
+      const prescription = await draftOf(doctor, draft.id);
+      expect(prescription.sections.complaints.map((item: { text: string }) => item.text)).toEqual([
+        'Headache in the morning',
+      ]);
+      expect(prescription.sections.medicines).toHaveLength(1);
+      // The greeting was sorted as none, so nothing came of it.
+      expect(JSON.stringify(prescription.sections)).not.toContain('Doctor Khan');
+    });
+
+    test('a follow-up the extractor "adds" fills in the follow-up instead of failing the part', async () => {
+      const { doctor, patientId } = await aClinic('+923011110017');
+      const draft = await aDraft(doctor, patientId, 'voice');
+
+      stubOpenAi({
+        transcript: 'Ek hafte baad dobara dikhayen.',
+        extraction: { ops: [wireOp('add', 'followUp', { inDays: 7 })], spans: [] },
+      });
+      await upload(doctor, draft.id, 1, speak('x')).expect(201);
+      const segment = await settled(doctor, draft.id, 1);
+
+      expect(segment.status).toBe('applied');
+      expect((await draftOf(doctor, draft.id)).sections.followUp.inDays).toBe(7);
+    });
+
+    test('a piece about a line already on the draft is not added twice', async () => {
+      const { doctor, patientId } = await aClinic('+923011110016');
+      const draft = await aDraft(doctor, patientId, 'voice');
+
+      stubOpenAi({
+        transcript: 'Headache in the morning.',
+        extraction: { ops: [wireOp('add', 'complaints', { text: 'Headache in the morning' })], spans: [] },
+      });
+      await upload(doctor, draft.id, 1, speak('x')).expect(201);
+      await settled(doctor, draft.id, 1);
+      const existing = (await draftOf(doctor, draft.id)).sections.complaints[0];
+
+      stubOpenAi({
+        transcript: 'Headache in the morning.',
+        extraction: { pieces: [piece('p1', 'complaints', 'Headache in the morning', existing.id)], ops: [], spans: [] },
+      });
+      await upload(doctor, draft.id, 2, speak('x')).expect(201);
+      await settled(doctor, draft.id, 2);
+
+      expect((await draftOf(doctor, draft.id)).sections.complaints).toHaveLength(1);
+    });
+  });
+
+  describe('the server reads the dose words and tidies the lines', () => {
+    test('dose, timing and duration come from the words as said, never the model', async () => {
+      stubOpenAi({
+        transcript:
+          'Augmentin 625 subah shaam khane ke baad paanch din. Panadol zaroorat ke waqt. Calpol 5 ml din mein teen baar.',
+        extraction: {
+          ops: [
+            // The model's own dose flags are dropped: the words decide them.
+            wireMedicine({ name: 'Augmentin', strength: '625 mg', flags: ['dose_unclear'] }),
+            wireMedicine({ name: 'Panadol', strength: '500 mg', doseSaid: 'zaroorat ke waqt', durationSaid: null }),
+            wireMedicine({
+              name: 'Calpol',
+              strength: null,
+              form: 'syp',
+              doseSaid: '5 ml din mein teen baar',
+              durationSaid: 'teen din',
+            }),
+            wireOp('add', 'complaints', { text: 'The patient has a headache in the morning.' }),
+            wireOp('add', 'diagnosis', { text: 'Diagnosis viral fever' }),
+          ],
+          spans: [],
+        },
+      });
+
+      const { doctor, patientId } = await aClinic('+923011110018');
+      const draft = await aDraft(doctor, patientId, 'voice');
+      await upload(doctor, draft.id, 1, speak('x')).expect(201);
+      expect((await settled(doctor, draft.id, 1)).status).toBe('applied');
+
+      const { sections } = await draftOf(doctor, draft.id);
+      expect(sections.medicines[0]).toMatchObject({
+        name: 'Augmentin',
+        pattern: { m: 1, a: 0, n: 1 },
+        timing: 'after_meal',
+        durationDays: 5,
+        flags: [],
+      });
+      expect(sections.medicines[1]).toMatchObject({ pattern: { sos: true }, flags: ['duration_unclear'] });
+      // 5 ml has no field yet: it's kept in words and the doctor has to look.
+      expect(sections.medicines[2]).toMatchObject({
+        pattern: { m: 1, a: 1, n: 1 },
+        durationDays: 3,
+        instructionEn: '5 ml',
+        flags: ['dose_unclear'],
+      });
+      expect(sections.complaints[0].text).toBe('Headache in the morning');
+      expect(sections.diagnosis[0].text).toBe('Viral fever');
+    });
+
+    test('a dictated dose settles the dose flag and leaves the rest of the line alone', async () => {
+      const { doctor, patientId } = await aClinic('+923011110019');
+      const draft = await aDraft(doctor, patientId, 'voice');
+
+      stubOpenAi({
+        transcript: 'Panadol de dein.',
+        extraction: { ops: [wireMedicine({ doseSaid: null, durationSaid: null })], spans: [] },
+      });
+      await upload(doctor, draft.id, 1, speak('x')).expect(201);
+      expect((await settled(doctor, draft.id, 1)).status).toBe('applied');
+      const itemId = (await draftOf(doctor, draft.id)).sections.medicines[0].id;
+
+      stubOpenAi({
+        transcript: 'Panadol din mein teen baar.',
+        extraction: { ops: [wireOp('update', 'medicines', { doseSaid: 'din mein teen baar' }, { itemId })], spans: [] },
+      });
+      await upload(doctor, draft.id, 2, speak('x')).expect(201);
+      expect((await settled(doctor, draft.id, 2)).status).toBe('applied');
+
+      const line = (await draftOf(doctor, draft.id)).sections.medicines[0];
+      expect(line.pattern).toEqual({ m: 1, a: 1, n: 1 });
+      expect(line.flags).toEqual(['duration_unclear']);
+    });
+  });
+
   describe('an answer the server will not accept', () => {
     test('an invented item id fails the segment with OP_INVALID and changes nothing', async () => {
       const { doctor, patientId } = await aClinic('+923011110006');
@@ -254,7 +427,7 @@ describe('Dictation through OpenAI', () => {
       stubOpenAi({
         transcript: 'Panadol ko band kar dein.',
         extraction: {
-          ops: [wireOp('update', 'medicines', { doseNight: 1 }, { itemId: 'made-up-id' })],
+          ops: [wireOp('update', 'medicines', { doseSaid: 'raat ko' }, { itemId: 'made-up-id' })],
           spans: [],
         },
       });
@@ -293,7 +466,7 @@ describe('Dictation through OpenAI', () => {
         extraction: {
           ops: [
             wireOp('add', 'advice', { text: 'Rest' }),
-            wireOp('add', 'medicines', { doseMorning: 1, doseNight: 1, flags: ['drug_unknown'] }),
+            wireOp('add', 'medicines', { doseSaid: 'subah shaam', flags: ['drug_unknown'] }),
           ],
           spans: [],
         },
@@ -317,14 +490,9 @@ describe('Dictation through OpenAI', () => {
         transcript: 'Panadol de dein.',
         extraction: {
           ops: [
-            wireMedicine({
-              doseMorning: null,
-              doseAfternoon: null,
-              doseNight: null,
-              durationDays: null,
-              strength: null,
-              flags: ['dose_unclear', 'duration_unclear'],
-            }),
+            // Nothing said about the dose or how long: the server flags both,
+            // whatever the model put in flags.
+            wireMedicine({ doseSaid: null, durationSaid: null, strength: null, flags: [] }),
           ],
           spans: [],
         },

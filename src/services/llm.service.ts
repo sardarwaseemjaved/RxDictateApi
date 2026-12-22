@@ -1,16 +1,20 @@
 import config from '../config/config';
+import logger from '../config/logger';
 import { AppError } from '../core/errors';
 import {
   SECTIONS,
   medicineFlagSchema,
   medicineFormSchema,
   medicineRouteSchema,
-  medicineTimingSchema,
   opSchema,
   type Op,
   type PrescriptionSections,
 } from '../shared/prescription.schema';
 import type { Span } from '../shared/voice.schema';
+import { dictatedSpanIds, missedPieces, spanIdsOf, type WirePiece } from './dictationPieces';
+import { SYSTEM_PROMPT, comingDays, todayInPakistan } from './dictationPrompt';
+import { tidyLine } from './dictationStyle';
+import { readDose, readDuration } from './doseWords';
 import { callOpenAi, tokenCostUsd } from './openai.client';
 
 /** What the extractor says about one span, once it has read the whole transcript. */
@@ -49,8 +53,9 @@ const nullable = (type: string) => ({ type: [type, 'null'] });
  * section does not accept. So the model fills in what it heard, the fields it
  * did not hear stay null, and the server decides what any of it means.
  *
- * The dose is three flat numbers instead of a nested object for the same
- * reason: one less nullable object for the model to get wrong.
+ * The dose and the duration are the words as said (doseSaid, durationSaid),
+ * never numbers: doseWords.ts reads them from a fixed list, so a model can't
+ * turn "subah shaam" into the wrong dose.
  */
 const valueSchema = {
   type: 'object',
@@ -61,12 +66,8 @@ const valueSchema = {
     strength: nullable('string'),
     form: { type: ['string', 'null'], enum: [...medicineFormSchema.options, null] },
     route: { type: ['string', 'null'], enum: [...medicineRouteSchema.options, null] },
-    timing: { type: ['string', 'null'], enum: [...medicineTimingSchema.options, null] },
-    doseMorning: nullable('number'),
-    doseAfternoon: nullable('number'),
-    doseNight: nullable('number'),
-    asNeeded: nullable('boolean'),
-    durationDays: nullable('number'),
+    doseSaid: nullable('string'),
+    durationSaid: nullable('string'),
     instructionEn: nullable('string'),
     instructionUr: nullable('string'),
     flags: { type: 'array', items: { type: 'string', enum: medicineFlagSchema.options } },
@@ -81,12 +82,8 @@ const valueSchema = {
     'strength',
     'form',
     'route',
-    'timing',
-    'doseMorning',
-    'doseAfternoon',
-    'doseNight',
-    'asNeeded',
-    'durationDays',
+    'doseSaid',
+    'durationSaid',
     'instructionEn',
     'instructionUr',
     'flags',
@@ -105,6 +102,26 @@ const valueSchema = {
 const responseSchema = {
   type: 'object',
   properties: {
+    /**
+     * First, so the model sorts every piece of what was said before it writes
+     * a single op: a structured answer is written in this order.
+     */
+    pieces: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          said: { type: 'string' },
+          english: { type: 'string' },
+          section: { type: 'string', enum: [...SECTIONS, 'none'] },
+          itemId: nullable('string'),
+          spanIds: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['id', 'said', 'english', 'section', 'itemId', 'spanIds'],
+        additionalProperties: false,
+      },
+    },
     ops: {
       type: 'array',
       items: {
@@ -114,9 +131,10 @@ const responseSchema = {
           section: { type: 'string', enum: [...SECTIONS] },
           itemId: nullable('string'),
           spanIds: { type: 'array', items: { type: 'string' } },
+          pieceIds: { type: 'array', items: { type: 'string' } },
           value: valueSchema,
         },
-        required: ['op', 'section', 'itemId', 'spanIds', 'value'],
+        required: ['op', 'section', 'itemId', 'spanIds', 'pieceIds', 'value'],
         additionalProperties: false,
       },
     },
@@ -134,43 +152,9 @@ const responseSchema = {
       },
     },
   },
-  required: ['ops', 'spans'],
+  required: ['pieces', 'ops', 'spans'],
   additionalProperties: false,
 } as const;
-
-/* ------------------------------------------------------------------ *
- * The prompt
- * ------------------------------------------------------------------ */
-
-const SYSTEM_PROMPT = [
-  "You convert a Pakistani doctor's dictation into edits to a prescription draft.",
-  '',
-  'Use only what was said. Never invent a drug, a dose, a duration or a diagnosis.',
-  '',
-  'A medicine needs a name. If the dose was not said, leave doseMorning, doseAfternoon,',
-  'doseNight and asNeeded null and put "dose_unclear" in flags. If the duration was not',
-  'said, leave durationDays null and add "duration_unclear". If you could not make out',
-  'which drug was meant, add "drug_unknown". Never fill a field in to make a line look',
-  'complete: a flagged line is reviewed by the doctor, a guessed one is not.',
-  '',
-  'Dose words map to the three numbers: "subah shaam" and "morning evening" are 1, 0, 1.',
-  '"raat ko" and "at night" are 0, 0, 1. "subah" is 1, 0, 0. "din mein teen baar" and',
-  '"three times a day" are 1, 1, 1. "zaroorat ke waqt" and "SOS" set asNeeded true.',
-  'Timing words map to timing: "khane ke baad" is after_meal, "khane se pehle" is',
-  'before_meal, "khane ke sath" is with_meal, "nihar munh" is empty_stomach.',
-  '',
-  'To change a line that is already on the draft, use op "update" with its exact itemId',
-  'from the draft below. Only add a line when it is not there. Use "remove" when the',
-  'doctor says to take something off.',
-  '',
-  'Speech to the patient is not dictation. "Aap theek ho jayenge", "don\'t worry",',
-  'greetings and small talk produce no ops at all.',
-  '',
-  'Put the ids of the spans a line came from in spanIds, so the doctor can see what was',
-  'said. Set isDictation false on any span that was speech to the patient, and give an',
-  'English rendering of every span in english - the same text when it was already',
-  'English.',
-].join('\n');
 
 /** The draft as the model needs to see it: sections, with the ids it must address. */
 const describeSections = (sections: PrescriptionSections): string => {
@@ -201,10 +185,8 @@ const describeSections = (sections: PrescriptionSections): string => {
 
 interface WireValue {
   [key: string]: unknown;
-  doseMorning?: number | null;
-  doseAfternoon?: number | null;
-  doseNight?: number | null;
-  asNeeded?: boolean | null;
+  doseSaid?: string | null;
+  durationSaid?: string | null;
   flags?: string[];
 }
 
@@ -213,45 +195,128 @@ interface WireOp {
   section: string;
   itemId: string | null;
   spanIds: string[];
+  pieceIds?: string[];
   value: WireValue;
 }
 
+/** The two flags read from the words, which the server sets and the model doesn't. */
+const WORD_FLAGS = ['dose_unclear', 'duration_unclear'];
+
+const wasSaid = (words: unknown): boolean => typeof words === 'string' && words.trim() !== '';
+
 /**
- * Drop everything the model did not hear and fold the three dose numbers back
- * into the pattern the contract uses.
+ * A medicine's dose, timing and duration, read from the words as said.
+ *
+ * A new line with no dose or duration said is flagged, so it can't be
+ * approved on the schema's default. A change only touches what it said: "make
+ * it three times a day" settles the dose flag and leaves the duration's alone.
+ * What the line can't hold yet ("5 ml", "Stat") goes in the instruction, ahead
+ * of anything the model put there.
+ */
+const withDoseWords = (
+  heard: Record<string, unknown>,
+  wire: WireOp,
+  sections: PrescriptionSections,
+): Record<string, unknown> => {
+  const value = { ...heard };
+  const isNew = wire.op === 'add';
+  // "5 ml" heard as the strength is how much to take, which the line can't hold yet.
+  const amount = typeof value.strength === 'string' && /^\d+(\.\d+)?\s*ml$/i.test(value.strength.trim());
+  if (amount) {
+    value.instructionEn = [String(value.strength).trim(), value.instructionEn].filter(Boolean).join(', ');
+    value.strength = '';
+  }
+  const dose = readDose(wire.value.doseSaid);
+  const duration = readDuration(wire.value.durationSaid);
+  const existing = isNew ? [] : (sections.medicines.find((line) => line.id === wire.itemId)?.flags ?? []);
+  const flags = new Set<string>([...existing, ...((value.flags as string[] | undefined) ?? [])]);
+
+  if (dose.pattern) value.pattern = dose.pattern;
+  // Food words the model put with the instruction rather than the dose still count.
+  const timing = dose.timing ?? readDose(typeof value.instructionEn === 'string' ? value.instructionEn : null).timing;
+  if (timing) value.timing = timing;
+  if (dose.instruction) {
+    value.instructionEn = [dose.instruction, value.instructionEn].filter(Boolean).join(', ');
+  }
+  if (duration.days !== undefined) value.durationDays = duration.days;
+
+  if (isNew || wasSaid(wire.value.doseSaid) || amount) {
+    if (dose.isClear && !amount) flags.delete('dose_unclear');
+    else flags.add('dose_unclear');
+  }
+  if (isNew || wasSaid(wire.value.durationSaid)) {
+    if (duration.isClear) flags.delete('duration_unclear');
+    else flags.add('duration_unclear');
+  }
+  if (!isNew && !value.flags && !wasSaid(wire.value.doseSaid) && !wasSaid(wire.value.durationSaid)) {
+    // Nothing said about the dose or how long: the stored flags stay as they are.
+    return value;
+  }
+
+  const finalFlags = [...flags];
+  if (isNew && finalFlags.length === 0) delete value.flags;
+  else value.flags = finalFlags;
+  return value;
+};
+
+/**
+ * Drop everything the model did not hear, read the dose words, and tidy a
+ * text line into a note.
  *
  * Anything left that the section does not accept is stripped by validateOps,
  * and anything missing that it needs fails there. This only has to stop nulls
  * being read as "set this to nothing".
  */
-const toOpValue = (wire: WireValue): Record<string, unknown> => {
+const toOpValue = (wire: WireOp, sections: PrescriptionSections, todayIso: string): Record<string, unknown> => {
   const value: Record<string, unknown> = {};
 
-  Object.entries(wire).forEach(([key, item]) => {
+  Object.entries(wire.value ?? {}).forEach(([key, item]) => {
     if (item === null || item === undefined) return;
-    if (['doseMorning', 'doseAfternoon', 'doseNight', 'asNeeded'].includes(key)) return;
-    if (key === 'flags' && Array.isArray(item) && item.length === 0) return;
+    if (key === 'doseSaid' || key === 'durationSaid') return;
+    if (key === 'flags') {
+      const kept = Array.isArray(item) ? item.filter((flag) => !WORD_FLAGS.includes(flag as string)) : [];
+      if (kept.length > 0) value.flags = kept;
+      return;
+    }
     value[key] = item;
   });
 
-  if (wire.asNeeded === true) {
-    value.pattern = { sos: true };
-  } else if (
-    typeof wire.doseMorning === 'number' ||
-    typeof wire.doseAfternoon === 'number' ||
-    typeof wire.doseNight === 'number'
-  ) {
-    value.pattern = {
-      m: wire.doseMorning ?? 0,
-      a: wire.doseAfternoon ?? 0,
-      n: wire.doseNight ?? 0,
-    };
+  if (wire.section === 'medicines') return withDoseWords(value, wire, sections);
+  if (wire.section === 'followUp') {
+    // A date already gone can only be a misreading of the day said.
+    if (typeof value.date === 'string' && value.date < todayIso) delete value.date;
+    return value;
   }
-  // No dose at all leaves pattern unset, and the flag the model was told to
-  // add is what stops it being approved on the schema's default.
-
+  if (typeof value.text === 'string') value.text = tidyLine(wire.section, value.text);
   return value;
 };
+
+/** The sections whose line is only words. */
+const TEXT_SECTIONS: readonly string[] = SECTIONS.filter((section) => section !== 'medicines' && section !== 'followUp');
+
+/** An add or update of a text line that carries no words. */
+const isTextless = (wire: WireOp): boolean =>
+  TEXT_SECTIONS.includes(wire.section) && wire.op !== 'remove' && !wasSaid(wire.value?.text);
+
+/**
+ * A change or removal that names no line. There is nothing it could address,
+ * and it would fail the whole part; what the doctor said is in the add beside it.
+ */
+const isAimless = (wire: WireOp): boolean => wire.section !== 'followUp' && wire.op !== 'add' && !wire.itemId;
+
+/** "Weight 21 kg\nTemp 102°F" (or "Wt 21 kg | Temp 102") in one text is two lines: one op each. */
+const splitLines = (wire: WireOp): WireOp[] => {
+  const { text } = wire.value ?? {};
+  if (wire.op !== 'add' || typeof text !== 'string' || !/\n|\s\|\s/.test(text)) return [wire];
+  return text
+    .split(/\n+|\s\|\s/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => ({ ...wire, value: { ...wire.value, text: line } }));
+};
+
+/** Reasoning models refuse a temperature; the older ones are given 0, since nothing here is taste. */
+const takesTemperature = (model: string): boolean => /^gpt-4/.test(model);
 
 interface ChatCompletion {
   choices?: { message?: { content?: string | null } }[];
@@ -281,8 +346,7 @@ export const extractOps = async (input: ExtractionInput): Promise<Extraction> =>
       timeoutMs: Math.round(config.voice.segmentTimeoutMs * 0.35),
       body: JSON.stringify({
         model: config.openai.model,
-        // Nothing here is a matter of taste, so no room for invention.
-        temperature: 0,
+        ...(takesTemperature(config.openai.model) ? { temperature: 0 } : {}),
         response_format: {
           type: 'json_schema',
           json_schema: { name: 'prescription_ops', strict: true, schema: responseSchema },
@@ -292,6 +356,8 @@ export const extractOps = async (input: ExtractionInput): Promise<Extraction> =>
           {
             role: 'user',
             content: [
+              `Today is ${todayInPakistan()}. The coming days: ${comingDays()}.`,
+              '',
               'Draft so far:',
               describeSections(input.sections),
               '',
@@ -308,19 +374,49 @@ export const extractOps = async (input: ExtractionInput): Promise<Extraction> =>
       throw new AppError('TRANSCRIPTION_FAILED', 'The dictation service returned an empty answer. Please retry.');
     }
 
-    let parsed: { ops?: WireOp[]; spans?: SpanAnnotation[] };
+    let parsed: { pieces?: WirePiece[]; ops?: WireOp[]; spans?: SpanAnnotation[] };
     try {
-      parsed = JSON.parse(content) as { ops?: WireOp[]; spans?: SpanAnnotation[] };
+      parsed = JSON.parse(content) as { pieces?: WirePiece[]; ops?: WireOp[]; spans?: SpanAnnotation[] };
     } catch {
       throw new AppError('TRANSCRIPTION_FAILED', 'The dictation service returned something that is not valid JSON.');
     }
 
-    const candidates = (parsed.ops ?? []).map((wire) => ({
-      op: wire.op,
+    const pieces = parsed.pieces ?? [];
+    // A text line with no words changes nothing and would fail the whole part.
+    // Its pieces are left untaken instead, so the net below writes each one.
+    const wireOps = (parsed.ops ?? []).filter((wire) => !isTextless(wire) && !isAimless(wire)).flatMap(splitLines);
+    const todayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' }).format(new Date());
+    const candidates = wireOps.map((wire) => ({
+      // The follow-up is one object, so "add" can only mean filling it in.
+      op: wire.section === 'followUp' && wire.op === 'add' ? 'update' : wire.op,
       section: wire.section,
-      itemId: wire.itemId,
-      value: toOpValue(wire.value ?? {}),
-      spanIds: wire.spanIds ?? [],
+      itemId: wire.section === 'followUp' ? null : wire.itemId,
+      value: toOpValue({ ...wire, value: wire.value ?? {} }, input.sections, todayIso),
+      spanIds: spanIdsOf(wire.spanIds ?? [], wire.pieceIds ?? [], pieces),
+    }));
+
+    // A follow-up the model heard nothing usable for would fail the whole
+    // part; dropping it loses nothing that was said clearly.
+    const usable = candidates.filter((op) => op.section !== 'followUp' || Object.keys(op.value).length > 0);
+    candidates.splice(0, candidates.length, ...usable);
+
+    // What the model sorted into a section but then wrote no op for still
+    // reaches the draft, so a line is never lost between its two steps.
+    const missed = missedPieces(
+      pieces,
+      wireOps.flatMap((wire) => wire.pieceIds ?? []),
+    );
+    if (missed.lines.length > 0 || missed.unplaced > 0) {
+      logger.warn(`[voice] extractor left pieces without an op: added=${missed.lines.length} unplaced=${missed.unplaced}`);
+    }
+    candidates.push(...missed.lines.map((line) => ({ ...line, value: { text: tidyLine(line.section, line.value.text) } })));
+
+    // A span with anything sorted into a section is dictation, whatever the
+    // model said of the span as a whole.
+    const dictated = dictatedSpanIds(pieces);
+    const spans = (parsed.spans ?? []).map((span) => ({
+      ...span,
+      isDictation: span.isDictation || dictated.has(span.id),
     }));
 
     // Shape only. Whether the section accepts this value, and whether the item
@@ -332,7 +428,7 @@ export const extractOps = async (input: ExtractionInput): Promise<Extraction> =>
 
     return {
       ops: result.data,
-      spans: parsed.spans ?? [],
+      spans,
       model: config.openai.model,
       costUsd: tokenCostUsd(config.openai.model, answer.usage?.prompt_tokens ?? 0, answer.usage?.completion_tokens ?? 0),
     };

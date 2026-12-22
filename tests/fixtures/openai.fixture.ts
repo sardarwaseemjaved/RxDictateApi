@@ -26,8 +26,8 @@ const jsonResponse = (payload: unknown, status = 200): Response =>
 export interface StubAnswers {
   /** The transcript the audio comes back as. */
   transcript?: string;
-  /** The ops and span annotations the extractor replies with. */
-  extraction?: { ops: unknown[]; spans: unknown[] };
+  /** The pieces, ops and span annotations the extractor replies with. */
+  extraction?: { pieces?: unknown[]; ops: unknown[]; spans: unknown[] };
   /** Replace either answer with a failure. */
   transcriptionStatus?: number;
   chatStatus?: number;
@@ -111,6 +111,7 @@ export const wireMedicine = (overrides: Record<string, unknown> = {}) => ({
   section: 'medicines',
   itemId: null,
   spanIds: [],
+  pieceIds: [],
   value: {
     text: null,
     code: null,
@@ -118,12 +119,8 @@ export const wireMedicine = (overrides: Record<string, unknown> = {}) => ({
     strength: '500mg',
     form: 'tab',
     route: 'oral',
-    timing: 'after_meal',
-    doseMorning: 1,
-    doseAfternoon: 0,
-    doseNight: 1,
-    asNeeded: null,
-    durationDays: 5,
+    doseSaid: 'subah shaam khane ke baad',
+    durationSaid: 'paanch din',
     instructionEn: null,
     instructionUr: null,
     flags: [],
@@ -145,6 +142,7 @@ export const wireOp = (
   section,
   itemId: null,
   spanIds: [],
+  pieceIds: [],
   ...extra,
   value: {
     text: null,
@@ -153,12 +151,8 @@ export const wireOp = (
     strength: null,
     form: null,
     route: null,
-    timing: null,
-    doseMorning: null,
-    doseAfternoon: null,
-    doseNight: null,
-    asNeeded: null,
-    durationDays: null,
+    doseSaid: null,
+    durationSaid: null,
     instructionEn: null,
     instructionUr: null,
     flags: [],
